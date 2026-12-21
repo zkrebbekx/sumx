@@ -10,12 +10,22 @@ cover: ## Run tests and open an HTML coverage report
 
 lint: ## Run golangci-lint and the ast-grep rules (both must be installed)
 	golangci-lint run
+	(cd cmd/sumx && golangci-lint run)
+	(cd examples && golangci-lint run)
 	ast-grep test --skip-snapshot-tests
 	ast-grep scan
 
 check: lint test ## Run every CI check that does not need the network
-	for m in . cmd/sumx examples; do (cd $$m && go mod tidy -diff && go vet ./... && go fix -diff ./...) || exit 1; done
+	go mod tidy -diff
+	(cd cmd/sumx && go mod tidy -diff)
+	(cd examples && go mod tidy -diff)
 	test -z "$$(gofmt -s -l .)"
+	go vet ./...
+	(cd cmd/sumx && go vet ./...)
+	(cd examples && go vet ./...)
+	go fix -diff ./...
+	(cd cmd/sumx && go fix -diff ./...)
+	(cd examples && go fix -diff ./...)
 
 fmt: ## Format code
 	gofmt -s -w .
