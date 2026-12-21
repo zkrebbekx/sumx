@@ -10,16 +10,18 @@ import "fmt"
 // Payment is a sealed sum type: only the variants below can implement it.
 type Payment interface{ sealedPayment() }
 
-// Card, Cash, and Transfer are the variants.
+// Card is the variant for a card payment.
 type Card struct {
 	Last4 string
 	Cents int64
 }
 
+// Cash is the variant for a cash payment.
 type Cash struct {
 	Cents int64
 }
 
+// Transfer is the variant for a bank transfer.
 type Transfer struct {
 	IBAN  string
 	Cents int64
@@ -34,9 +36,9 @@ func (Transfer) sealedPayment() {}
 // handled — that is the exhaustiveness guarantee.
 func describe(p Payment) string {
 	return MatchPayment(p,
-		func(c Card) string { return fmt.Sprintf("card ****%s", c.Last4) },
+		func(c Card) string { return "card ****" + c.Last4 },
 		func(c Cash) string { return fmt.Sprintf("cash %d", c.Cents) },
-		func(t Transfer) string { return fmt.Sprintf("transfer %s", t.IBAN) },
+		func(t Transfer) string { return "transfer " + t.IBAN },
 	)
 }
 

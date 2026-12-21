@@ -5,14 +5,25 @@ package main
 
 import (
 	"bytes"
+	"cmp"
+	"errors"
 	"fmt"
 	"go/ast"
+	"go/build"
 	"go/format"
 	"go/parser"
 	"go/token"
-	"io/fs"
-	"sort"
+	"iter"
+	"path/filepath"
+	"slices"
 	"strings"
+)
+
+var (
+	errNoGoPackage    = errors.New("no Go package found")
+	errIfaceNotFound  = errors.New("sealed interface not found")
+	errNoMethods      = errors.New("interface has no (non-embedded) methods to seal on")
+	errNoImplementers = errors.New("no types implement the interface")
 )
 
 // variant is one concrete type implementing the sealed interface.
@@ -46,44 +57,36 @@ type sumSpec struct {
 	Variants []variant
 }
 
-// parsePackage scans every non-test .go file in dir, locates the sealed
-// interface ifaceName, and collects the package's types that implement it.
+// parsePackage parses the non-test .go files in dir that the build tags
+// select, locates the sealed interface ifaceName, and collects the package's
+// types that implement it.
 func parsePackage(dir, ifaceName string) (*sumSpec, error) {
-	fset := token.NewFileSet()
-	pkgs, err := parser.ParseDir(fset, dir, func(fi fs.FileInfo) bool {
-		return !strings.HasSuffix(fi.Name(), "_test.go")
-	}, 0)
+	bp, err := build.ImportDir(dir, 0)
 	if err != nil {
+		if _, ok := errors.AsType[*build.NoGoError](err); ok {
+			return nil, fmt.Errorf("%w in %s: %w", errNoGoPackage, dir, err)
+		}
 		return nil, fmt.Errorf("parse %s: %w", dir, err)
 	}
 
-	// Merge files across the (single expected) package, ordered by filename
-	// so variant order is deterministic — ParseDir returns files in a map.
-	var pkgName string
-	var names []string
-	byName := map[string]*ast.File{}
-	for name, pkg := range pkgs {
-		pkgName = name
-		for fname, f := range pkg.Files {
-			names = append(names, fname)
-			byName[fname] = f
+	// GoFiles is sorted by name, so variant order is deterministic.
+	fset := token.NewFileSet()
+	files := make([]*ast.File, 0, len(bp.GoFiles))
+	for _, name := range bp.GoFiles {
+		f, err := parser.ParseFile(fset, filepath.Join(dir, name), nil, 0)
+		if err != nil {
+			return nil, fmt.Errorf("parse %s: %w", dir, err)
 		}
+		files = append(files, f)
 	}
-	if pkgName == "" {
-		return nil, fmt.Errorf("no Go package found in %s", dir)
-	}
-	sort.Strings(names)
-	files := make([]*ast.File, len(names))
-	for i, n := range names {
-		files[i] = byName[n]
-	}
+	pkgName := bp.Name
 
 	methods, ok := interfaceMethods(files, ifaceName)
 	if !ok {
-		return nil, fmt.Errorf("sealed interface %s not found in %s", ifaceName, dir)
+		return nil, fmt.Errorf("%w: %s in %s", errIfaceNotFound, ifaceName, dir)
 	}
 	if len(methods) == 0 {
-		return nil, fmt.Errorf("interface %s has no (non-embedded) methods to seal on", ifaceName)
+		return nil, fmt.Errorf("%w: %s", errNoMethods, ifaceName)
 	}
 
 	order := typeDeclOrder(files)
@@ -98,40 +101,65 @@ func parsePackage(dir, ifaceName string) (*sumSpec, error) {
 		})
 	}
 	if len(variants) == 0 {
-		return nil, fmt.Errorf("no types in %s implement %s", dir, ifaceName)
+		return nil, fmt.Errorf("%w: %s in %s", errNoImplementers, ifaceName, dir)
 	}
-	sort.Slice(variants, func(i, j int) bool { return variants[i].order < variants[j].order })
+	slices.SortFunc(variants, func(a, b variant) int { return cmp.Compare(a.order, b.order) })
 
 	return &sumSpec{Package: pkgName, Iface: ifaceName, Variants: variants}, nil
+}
+
+// typeSpecs yields every top-level type declaration, in file order and then
+// source order.
+func typeSpecs(files []*ast.File) iter.Seq[*ast.TypeSpec] {
+	return func(yield func(*ast.TypeSpec) bool) {
+		for _, f := range files {
+			for _, decl := range f.Decls {
+				gd, ok := decl.(*ast.GenDecl)
+				if !ok || gd.Tok != token.TYPE {
+					continue
+				}
+				for _, spec := range gd.Specs {
+					if ts, ok := spec.(*ast.TypeSpec); ok && !yield(ts) {
+						return
+					}
+				}
+			}
+		}
+	}
+}
+
+// methods yields every method declaration with a single receiver.
+func methods(files []*ast.File) iter.Seq[*ast.FuncDecl] {
+	return func(yield func(*ast.FuncDecl) bool) {
+		for _, f := range files {
+			for _, decl := range f.Decls {
+				fd, ok := decl.(*ast.FuncDecl)
+				if ok && fd.Recv != nil && len(fd.Recv.List) == 1 && !yield(fd) {
+					return
+				}
+			}
+		}
+	}
 }
 
 // interfaceMethods returns the set of method names declared directly on the
 // named interface (embedded interfaces are not followed).
 func interfaceMethods(files []*ast.File, ifaceName string) (map[string]struct{}, bool) {
-	for _, f := range files {
-		for _, decl := range f.Decls {
-			gd, ok := decl.(*ast.GenDecl)
-			if !ok || gd.Tok != token.TYPE {
-				continue
-			}
-			for _, spec := range gd.Specs {
-				ts, ok := spec.(*ast.TypeSpec)
-				if !ok || ts.Name.Name != ifaceName {
-					continue
-				}
-				it, ok := ts.Type.(*ast.InterfaceType)
-				if !ok {
-					return nil, false
-				}
-				methods := map[string]struct{}{}
-				for _, m := range it.Methods.List {
-					for _, n := range m.Names { // embedded interfaces have no Names
-						methods[n.Name] = struct{}{}
-					}
-				}
-				return methods, true
+	for ts := range typeSpecs(files) {
+		if ts.Name.Name != ifaceName {
+			continue
+		}
+		it, ok := ts.Type.(*ast.InterfaceType)
+		if !ok {
+			return nil, false
+		}
+		names := map[string]struct{}{}
+		for _, m := range it.Methods.List {
+			for _, n := range m.Names { // embedded interfaces have no Names
+				names[n.Name] = struct{}{}
 			}
 		}
+		return names, true
 	}
 	return nil, false
 }
@@ -145,29 +173,21 @@ type implInfo struct {
 // in want, along with whether a pointer receiver is required.
 func implementers(files []*ast.File, want map[string]struct{}) map[string]implInfo {
 	seen := map[string]*implInfo{}
-	for _, f := range files {
-		for _, decl := range f.Decls {
-			fd, ok := decl.(*ast.FuncDecl)
-			if !ok || fd.Recv == nil || len(fd.Recv.List) != 1 {
-				continue
-			}
-			base, pointer := receiverType(fd.Recv.List[0].Type)
-			if base == "" {
-				continue
-			}
-			if _, isMarker := want[fd.Name.Name]; !isMarker {
-				continue
-			}
-			info := seen[base]
-			if info == nil {
-				info = &implInfo{got: map[string]struct{}{}}
-				seen[base] = info
-			}
-			info.got[fd.Name.Name] = struct{}{}
-			if pointer {
-				info.pointer = true
-			}
+	for fd := range methods(files) {
+		if _, isMarker := want[fd.Name.Name]; !isMarker {
+			continue
 		}
+		base, pointer := receiverType(fd.Recv.List[0].Type)
+		if base == "" {
+			continue
+		}
+		info := seen[base]
+		if info == nil {
+			info = &implInfo{got: map[string]struct{}{}}
+			seen[base] = info
+		}
+		info.got[fd.Name.Name] = struct{}{}
+		info.pointer = info.pointer || pointer
 	}
 
 	out := map[string]implInfo{}
@@ -182,13 +202,14 @@ func implementers(files []*ast.File, want map[string]struct{}) map[string]implIn
 // receiverType returns the base type name of a receiver and whether it is a
 // pointer receiver.
 func receiverType(expr ast.Expr) (string, bool) {
-	switch t := expr.(type) {
-	case *ast.StarExpr:
-		if id, ok := t.X.(*ast.Ident); ok {
+	if star, ok := expr.(*ast.StarExpr); ok {
+		if id, ok := star.X.(*ast.Ident); ok {
 			return id.Name, true
 		}
-	case *ast.Ident:
-		return t.Name, false
+		return "", false
+	}
+	if id, ok := expr.(*ast.Ident); ok {
+		return id.Name, false
 	}
 	return "", false
 }
@@ -198,20 +219,8 @@ func receiverType(expr ast.Expr) (string, bool) {
 // source order, so iterating in sequence is deterministic.
 func typeDeclOrder(files []*ast.File) map[string]int {
 	order := map[string]int{}
-	i := 0
-	for _, f := range files {
-		for _, decl := range f.Decls {
-			gd, ok := decl.(*ast.GenDecl)
-			if !ok || gd.Tok != token.TYPE {
-				continue
-			}
-			for _, spec := range gd.Specs {
-				if ts, ok := spec.(*ast.TypeSpec); ok {
-					order[ts.Name.Name] = i
-					i++
-				}
-			}
-		}
+	for ts := range typeSpecs(files) {
+		order[ts.Name.Name] = len(order)
 	}
 	return order
 }
@@ -261,14 +270,6 @@ func lowerFirst(s string) string {
 	return strings.ToLower(s[:1]) + s[1:]
 }
 
-var goKeywords = map[string]struct{}{
-	"break": {}, "case": {}, "chan": {}, "const": {}, "continue": {}, "default": {},
-	"defer": {}, "else": {}, "fallthrough": {}, "for": {}, "func": {}, "go": {},
-	"goto": {}, "if": {}, "import": {}, "interface": {}, "map": {}, "package": {},
-	"range": {}, "return": {}, "select": {}, "struct": {}, "switch": {}, "type": {}, "var": {},
-}
-
 func isGoKeyword(s string) bool {
-	_, ok := goKeywords[s]
-	return ok
+	return token.IsKeyword(s)
 }

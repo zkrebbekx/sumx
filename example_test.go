@@ -11,14 +11,16 @@ import (
 // package can implement it.
 type Shape interface{ sealedShape() }
 
-type Circle struct{ R float64 }
-type Rect struct{ W, H float64 }
+type (
+	Circle struct{ R float64 }
+	Rect   struct{ W, H float64 }
+)
 
 func (Circle) sealedShape() {}
 func (Rect) sealedShape()   {}
 
-// Shapes records the variant set once, so tests can assert exhaustiveness.
-var Shapes = sumx.Define[Shape](Circle{}, Rect{})
+// Shapes returns the variant set, so tests can assert exhaustiveness.
+func Shapes() sumx.Sum[Shape] { return sumx.Define[Shape](Circle{}, Rect{}) }
 
 func area(s Shape) float64 {
 	m := sumx.NewMatcher[float64]()

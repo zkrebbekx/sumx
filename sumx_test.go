@@ -3,9 +3,9 @@ package sumx_test
 import (
 	"testing"
 
-	"github.com/zkrebbekx/sumx"
-
 	. "github.com/smartystreets/goconvey/convey"
+
+	"github.com/zkrebbekx/sumx"
 )
 
 func TestAsIs(t *testing.T) {
@@ -110,7 +110,7 @@ func TestOnReplacesHandler(t *testing.T) {
 func TestExhaustiveness(t *testing.T) {
 	Convey("Given the recorded Shape variant set", t, func() {
 		Convey("Then it lists every variant by name", func() {
-			So(Shapes.Variants(), ShouldResemble, []string{"sumx_test.Circle", "sumx_test.Rect"})
+			So(Shapes().Variants(), ShouldResemble, []string{"sumx_test.Circle", "sumx_test.Rect"})
 		})
 
 		Convey("When a matcher handles every variant", func() {
@@ -119,7 +119,7 @@ func TestExhaustiveness(t *testing.T) {
 			sumx.On(m, func(Rect) float64 { return 0 })
 
 			Convey("Then Missing reports nothing (exhaustive)", func() {
-				So(sumx.Missing(Shapes, m), ShouldBeEmpty)
+				So(sumx.Missing(Shapes(), m), ShouldBeEmpty)
 			})
 		})
 
@@ -128,7 +128,7 @@ func TestExhaustiveness(t *testing.T) {
 			sumx.On(m, func(Circle) float64 { return 0 })
 
 			Convey("Then Missing names the gap", func() {
-				So(sumx.Missing(Shapes, m), ShouldResemble, []string{"sumx_test.Rect"})
+				So(sumx.Missing(Shapes(), m), ShouldResemble, []string{"sumx_test.Rect"})
 			})
 		})
 	})
@@ -179,7 +179,7 @@ func TestConcurrentEval(t *testing.T) {
 		Convey("When Eval is called from many goroutines (race detector on)", func() {
 			const n = 50
 			done := make(chan string, n)
-			for i := 0; i < n; i++ {
+			for i := range n {
 				go func(i int) {
 					if i%2 == 0 {
 						done <- m.Eval(Circle{})
@@ -191,7 +191,7 @@ func TestConcurrentEval(t *testing.T) {
 
 			Convey("Then concurrent reads are safe and correct", func() {
 				counts := map[string]int{}
-				for i := 0; i < n; i++ {
+				for range n {
 					counts[<-done]++
 				}
 				So(counts["circle"]+counts["rect"], ShouldEqual, n)
@@ -204,8 +204,10 @@ func TestConcurrentEval(t *testing.T) {
 // pointer-variant handling.
 type Node interface{ sealedNode() }
 
-type Leaf struct{ V int }
-type Branch struct{ L, R Node }
+type (
+	Leaf   struct{ V int }
+	Branch struct{ L, R Node }
+)
 
 func (*Leaf) sealedNode()   {}
 func (*Branch) sealedNode() {}
@@ -223,7 +225,7 @@ func TestPointerVariants(t *testing.T) {
 			})
 		})
 
-		Convey("And the variant set is exhaustive", func() {
+		Convey("Then the variant set is exhaustive", func() {
 			nodes := sumx.Define[Node](&Leaf{}, &Branch{})
 			So(sumx.Missing(nodes, m), ShouldBeEmpty)
 		})
