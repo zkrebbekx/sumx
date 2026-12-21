@@ -9,7 +9,7 @@ What's missing is the part Rust gives you for free: a guarantee that you
 handled every variant. `sumx` supplies it — at test time with the library, and
 at **compile time** with the generator.
 
-Library is zero-dependency. Go 1.24+.
+Library is zero-dependency. Go 1.26+.
 
 ```go
 import "github.com/zkrebbekx/sumx"

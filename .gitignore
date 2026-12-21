@@ -4,3 +4,6 @@
 /bin
 bin/
 coverage.txt
+
+# The generator binary from go build in cmd/sumx.
+/cmd/sumx/sumx

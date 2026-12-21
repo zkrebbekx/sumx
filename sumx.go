@@ -66,9 +66,15 @@ func NewMatcher[R any]() *Matcher[R] {
 // nil, failing fast at registration rather than at dispatch.
 func On[C, R any](m *Matcher[R], h func(C) R) *Matcher[R] {
 	if h == nil {
+		// A nil handler is a programmer error; failing at registration
+		// names it, where a failure at dispatch would not.
+		// ast-grep-ignore: no-panic-in-library
 		panic("sumx: On called with a nil handler")
 	}
-	m.handlers[typeOf[C]()] = func(v any) R { return h(v.(C)) }
+	m.handlers[typeOf[C]()] = func(v any) R {
+		c, _ := v.(C) // the map key is C's type, so the assertion holds
+		return h(c)
+	}
 	return m
 }
 
@@ -83,12 +89,12 @@ func (m *Matcher[R]) Default(h func(any) R) *Matcher[R] {
 // registered for v's dynamic type and no [Matcher.Default] is set, Eval
 // panics.
 func (m *Matcher[R]) Eval(v any) R {
-	if h, ok := m.handlers[reflect.TypeOf(v)]; ok {
-		return h(v)
+	if r, ok := m.EvalSafe(v); ok {
+		return r
 	}
-	if m.fallback != nil {
-		return m.fallback(v)
-	}
+	// Eval's contract: an unhandled variant is a programmer error that
+	// Missing reports in tests. EvalSafe is the form that does not panic.
+	// ast-grep-ignore: no-panic-in-library
 	panic(fmt.Sprintf("sumx: no handler for %T (and no Default)", v))
 }
 
@@ -152,8 +158,7 @@ func Missing[T, R any](s Sum[T], m *Matcher[R]) []string {
 // typeOf returns the reflect.Type of T even when T is an interface or its
 // zero value is nil (e.g. a pointer variant).
 func typeOf[T any]() reflect.Type {
-	var zero T
-	return reflect.TypeOf(&zero).Elem()
+	return reflect.TypeFor[T]()
 }
 
 func typeName(t reflect.Type) string {

@@ -3,9 +3,8 @@ package main
 import (
 	"testing"
 
-	"github.com/zkrebbekx/sumx"
-
 	. "github.com/smartystreets/goconvey/convey"
+	"github.com/zkrebbekx/sumx"
 )
 
 func TestGeneratedMatchPayment(t *testing.T) {
